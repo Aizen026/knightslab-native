@@ -1,0 +1,133 @@
+name: Bump Version & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump_type:
+        description: 'Version bump type'
+        type: choice
+        required: true
+        default: 'patch'
+        options:
+          - patch
+          - minor
+          - major
+          - custom
+      custom_version:
+        description: 'Custom versionName (only used when bump_type is "custom", e.g. 2.0.0)'
+        type: string
+        required: false
+        default: ''
+      create_github_release:
+        description: 'Build APK and publish GitHub Release immediately'
+        type: boolean
+        required: false
+        default: true
+      prerelease:
+        description: 'Mark GitHub Release as pre-release'
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  bump-version:
+    name: Bump App Version & Tag
+    runs-on: ubuntu-latest
+    outputs:
+      new_version_name: ${{ steps.bump.outputs.new_version_name }}
+      new_version_code: ${{ steps.bump.outputs.new_version_code }}
+      release_tag: ${{ steps.bump.outputs.release_tag }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Increment versionCode and versionName in app/build.gradle.kts
+        id: bump
+        env:
+          BUMP_TYPE: ${{ inputs.bump_type }}
+          CUSTOM_VERSION: ${{ inputs.custom_version }}
+        run: |
+          python3 - <<'PY'
+          import os, re, pathlib
+
+          gradle_path = pathlib.Path("app/build.gradle.kts")
+          content = gradle_path.read_text(encoding="utf-8")
+
+          code_match = re.search(r'(versionCode\s*=\s*)(\d+)', content)
+          name_match = re.search(r'(versionName\s*=\s*")([^"]+)(")', content)
+          if not code_match or not name_match:
+              raise SystemExit("Failed to locate versionCode or versionName in app/build.gradle.kts")
+
+          old_code = int(code_match.group(2))
+          old_name = name_match.group(2).strip()
+          new_code = old_code + 1
+
+          bump_type = os.environ["BUMP_TYPE"].strip()
+          custom_version = os.environ.get("CUSTOM_VERSION", "").strip().lstrip("v")
+
+          if bump_type == "custom":
+              if not re.fullmatch(r'\d+\.\d+(\.\d+)?(-[0-9A-Za-z.-]+)?', custom_version):
+                  raise SystemExit(f"Invalid custom_version '{custom_version}'. Expected semver like 1.2.3 or 2.0.0-beta.1")
+              new_name = custom_version
+          else:
+              core = old_name.split("-")[0]
+              parts = [int(p) for p in core.split(".") if p.isdigit()]
+              while len(parts) < 3:
+                  parts.append(0)
+              major, minor, patch = parts[0], parts[1], parts[2]
+              if bump_type == "major":
+                  major, minor, patch = major + 1, 0, 0
+              elif bump_type == "minor":
+                  minor, patch = minor + 1, 0
+              else:
+                  patch += 1
+              new_name = f"{major}.{minor}.{patch}"
+
+          updated = re.sub(r'(versionCode\s*=\s*)\d+', rf'\g<1>{new_code}', content, count=1)
+          updated = re.sub(r'(versionName\s*=\s*")[^"]+(")', rf'\g<1>{new_name}\g<2>', updated, count=1)
+          gradle_path.write_text(updated, encoding="utf-8")
+
+          tag = f"v{new_name}"
+          print(f"Bumped version: {old_name} ({old_code}) -> {new_name} ({new_code}), tag={tag}")
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"new_version_name={new_name}\n")
+              out.write(f"new_version_code={new_code}\n")
+              out.write(f"release_tag={tag}\n")
+          PY
+
+      - name: Commit bumped version and push Git tag
+        env:
+          NEW_VERSION: ${{ steps.bump.outputs.new_version_name }}
+          NEW_CODE: ${{ steps.bump.outputs.new_version_code }}
+          RELEASE_TAG: ${{ steps.bump.outputs.release_tag }}
+        run: |
+          if git rev-parse "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Error: Git tag $RELEASE_TAG already exists. Choose a different version."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/build.gradle.kts
+          git commit -m "chore(release): bump version to ${RELEASE_TAG} (versionCode ${NEW_CODE})"
+          git tag -a "$RELEASE_TAG" -m "Release ${RELEASE_TAG}"
+          git push origin HEAD
+          git push origin "$RELEASE_TAG"
+
+  build-and-release:
+    name: Build & Publish Release APK
+    needs: bump-version
+    if: ${{ inputs.create_github_release == true }}
+    uses: ./.github/workflows/build-apk.yml
+    with:
+      ref: ${{ needs.bump-version.outputs.release_tag }}
+      create_release: true
+      release_tag: ${{ needs.bump-version.outputs.release_tag }}
+      prerelease: ${{ inputs.prerelease }}
+    secrets: inherit
