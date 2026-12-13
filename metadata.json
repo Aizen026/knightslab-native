@@ -1,0 +1,6 @@
+{
+  "name": "KnightLab",
+  "description": "Real-time chess analysis studio for Android with offline PGN review, Lichess and Chess.com game import, and GitHub Stockfish release tracking.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
