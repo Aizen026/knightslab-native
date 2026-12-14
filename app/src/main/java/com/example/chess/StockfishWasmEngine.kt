@@ -14,6 +14,7 @@ import com.example.model.EngineLine
 import com.example.model.EngineModelTier
 import com.example.model.EngineSnapshot
 import com.example.model.InstalledStockfishBundle
+import com.example.model.SparringStrength
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -104,6 +105,8 @@ class StockfishWasmEngine(private val context: Context) {
 
     private var appliedHashMb: Int = -1
     private var appliedMultiPv: Int = -1
+    private var appliedLimitStrength: Boolean = false
+    private var appliedElo: Int = 3200
 
     // UCI handshake & active search listeners
     @Volatile
@@ -286,6 +289,8 @@ class StockfishWasmEngine(private val context: Context) {
         activeTierDir = tierDir
         appliedHashMb = -1
         appliedMultiPv = -1
+        appliedLimitStrength = false
+        appliedElo = 3200
         reportedEngineIdName = null
         clearCache()
 
@@ -320,6 +325,8 @@ class StockfishWasmEngine(private val context: Context) {
         reportedEngineIdName = null
         appliedHashMb = -1
         appliedMultiPv = -1
+        appliedLimitStrength = false
+        appliedElo = 3200
         evalJs("if(window.terminateEngine) window.terminateEngine();")
     }
 
@@ -336,6 +343,8 @@ class StockfishWasmEngine(private val context: Context) {
         pageLoadedDeferred = null
         appliedHashMb = -1
         appliedMultiPv = -1
+        appliedLimitStrength = false
+        appliedElo = 3200
         if (wv != null) {
             try {
                 wv.stopLoading()
@@ -375,10 +384,17 @@ class StockfishWasmEngine(private val context: Context) {
         withTimeout(timeoutMs) { deferred.await() }
     }
 
-    private suspend fun configureOptionsIfNeeded(hashMb: Int, multiPv: Int) {
+    private suspend fun configureOptionsIfNeeded(
+        hashMb: Int,
+        multiPv: Int,
+        limitStrength: Boolean = false,
+        targetElo: Int = 3200
+    ) {
         var changed = false
         val clampedHash = hashMb.coerceIn(8, 128)
         val clampedMultiPv = multiPv.coerceIn(1, 3)
+        val clampedElo = targetElo.coerceIn(1320, 3190)
+
         if (appliedHashMb != clampedHash) {
             sendUci("setoption name Hash value $clampedHash")
             appliedHashMb = clampedHash
@@ -387,6 +403,16 @@ class StockfishWasmEngine(private val context: Context) {
         if (appliedMultiPv != clampedMultiPv) {
             sendUci("setoption name MultiPV value $clampedMultiPv")
             appliedMultiPv = clampedMultiPv
+            changed = true
+        }
+        if (appliedLimitStrength != limitStrength) {
+            sendUci("setoption name UCI_LimitStrength value $limitStrength")
+            appliedLimitStrength = limitStrength
+            changed = true
+        }
+        if (limitStrength && appliedElo != clampedElo) {
+            sendUci("setoption name UCI_Elo value $clampedElo")
+            appliedElo = clampedElo
             changed = true
         }
         if (changed) {
@@ -560,6 +586,121 @@ class StockfishWasmEngine(private val context: Context) {
                 storeInCache(fen, sorted, engineLabel)
             }
             sorted
+        }
+    }
+
+    /**
+     * Picks a sparring move from Stockfish 19 at the requested Elo strength.
+     * Uses Stockfish UCI_LimitStrength + UCI_Elo (and gentle MultiPV variety for sub-1320 levels).
+     */
+    suspend fun findSparringMove(
+        fen: String,
+        strength: SparringStrength,
+        hashMb: Int = 32
+    ): String? {
+        stop()
+        return searchMutex.withLock {
+            if (webView == null || loadedTier == null) return@withLock null
+            stopRequested.set(false)
+
+            val useLimit = strength != SparringStrength.MAX
+            val requestMultiPv = if (strength == SparringStrength.BEGINNER || strength == SparringStrength.CLUB) 3 else 1
+            configureOptionsIfNeeded(
+                hashMb = hashMb,
+                multiPv = requestMultiPv,
+                limitStrength = useLimit,
+                targetElo = strength.elo
+            )
+
+            val sideSign = if (fen.trim().split(Regex("\\s+")).getOrNull(1) == "b") -1 else 1
+            val linesByMultiPv = ConcurrentHashMap<Int, EngineLine>()
+            val bmDeferred = CompletableDeferred<String?>()
+            bestMoveDeferred = bmDeferred
+
+            activeSearchCallback = { rawLine ->
+                if (requestMultiPv > 1 && rawLine.startsWith("info ") && rawLine.contains(" pv ")) {
+                    val parsed = parseUciInfoLine(rawLine, fen, sideSign)
+                    if (parsed != null && parsed.multipv <= requestMultiPv) {
+                        linesByMultiPv[parsed.multipv] = parsed
+                    }
+                }
+            }
+
+            val moveTimeMs = when (strength) {
+                SparringStrength.BEGINNER -> 350
+                SparringStrength.CLUB -> 500
+                SparringStrength.INTERMEDIATE -> 650
+                SparringStrength.EXPERT -> 900
+                SparringStrength.MASTER -> 1200
+                SparringStrength.MAX -> 1500
+            }
+            sendUci("position fen $fen")
+            sendUci("go depth ${strength.depthCap.coerceIn(1, 18)} movetime $moveTimeMs")
+
+            val bestMove = try {
+                withTimeout(moveTimeMs + 6_000L) { bmDeferred.await() }
+            } catch (_: Exception) {
+                sendUci("stop")
+                null
+            } finally {
+                activeSearchCallback = null
+                bestMoveDeferred = null
+            }
+
+            val candidates = linesByMultiPv.values
+                .sortedBy { it.multipv }
+                .mapNotNull { it.pvUci.firstOrNull() }
+                .filter { it.length >= 4 && it != "(none)" }
+
+            if (candidates.size >= 2 && (strength == SparringStrength.BEGINNER || strength == SparringStrength.CLUB)) {
+                val roll = kotlin.random.Random.nextDouble()
+                val chosen = if (strength == SparringStrength.BEGINNER) {
+                    when {
+                        roll < 0.45 -> candidates[0]
+                        roll < 0.80 -> candidates.getOrElse(1) { candidates[0] }
+                        else -> candidates.getOrElse(2) { candidates.last() }
+                    }
+                } else {
+                    when {
+                        roll < 0.70 -> candidates[0]
+                        roll < 0.92 -> candidates.getOrElse(1) { candidates[0] }
+                        else -> candidates.getOrElse(2) { candidates.last() }
+                    }
+                }
+                return@withLock chosen
+            }
+
+            bestMove?.takeIf { it.length >= 4 && it != "(none)" } ?: candidates.firstOrNull()
+        }
+    }
+
+    /**
+     * Fast full-strength Stockfish best-move lookup for Study / Endgame hints.
+     */
+    suspend fun findFastBestMove(fen: String, hashMb: Int = 32): String? {
+        getCachedSnapshot(fen)?.bestMoveUci?.let { return it }
+        stop()
+        return searchMutex.withLock {
+            if (webView == null || loadedTier == null) return@withLock null
+            stopRequested.set(false)
+            configureOptionsIfNeeded(hashMb = hashMb, multiPv = 1, limitStrength = false)
+
+            val bmDeferred = CompletableDeferred<String?>()
+            bestMoveDeferred = bmDeferred
+            activeSearchCallback = null
+
+            sendUci("position fen $fen")
+            sendUci("go depth 12 movetime 900")
+            try {
+                withTimeout(6_000L) { bmDeferred.await() }
+                    ?.takeIf { it.length >= 4 && it != "(none)" }
+            } catch (_: Exception) {
+                sendUci("stop")
+                null
+            } finally {
+                activeSearchCallback = null
+                bestMoveDeferred = null
+            }
         }
     }
 

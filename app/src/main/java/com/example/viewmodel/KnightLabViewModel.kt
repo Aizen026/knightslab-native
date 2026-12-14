@@ -16,6 +16,7 @@ import com.example.chess.algebraicToSquareIndex
 import com.example.data.local.KnightLabDatabase
 import com.example.data.remote.DeviceHardwareProfile
 import com.example.data.remote.GameImportService
+import com.example.data.remote.OpeningExplorerService
 import com.example.data.remote.StockfishAssetManager
 import com.example.data.remote.StockfishGitHubService
 import com.example.data.repository.PgnRepository
@@ -31,10 +32,13 @@ import com.example.model.GameReviewReport
 import com.example.model.GameSource
 import com.example.model.HistoryPly
 import com.example.model.InstalledStockfishBundle
+import com.example.model.LichessExplorerResult
 import com.example.model.PlyEvaluation
 import com.example.model.PowerMode
 import com.example.model.RemoteGameSummary
 import com.example.model.SavedPgnGame
+import com.example.model.SparringStrength
+import com.example.model.StudyProgress
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +87,9 @@ data class KnightLabUiState(
     val downloadProgress: EngineDownloadProgress? = null,
     val cachedPositionCount: Int = 0,
     val isOnline: Boolean = true,
-    val deviceProfile: DeviceHardwareProfile? = null
+    val deviceProfile: DeviceHardwareProfile? = null,
+    // Study Hub progress
+    val studyProgress: StudyProgress = StudyProgress()
 ) {
     val currentFen: String
         get() = if (currentPly <= 0) initialFen else plies.getOrNull(currentPly - 1)?.fen ?: initialFen
@@ -109,6 +115,7 @@ class KnightLabViewModel(application: Application) : AndroidViewModel(applicatio
     private val assetManager = StockfishAssetManager(application)
     private val importService = GameImportService()
     private val githubService = StockfishGitHubService()
+    private val explorerService = OpeningExplorerService()
 
     val savedGames: StateFlow<List<SavedPgnGame>> = repository.savedGames.stateIn(
         scope = viewModelScope,
@@ -119,6 +126,7 @@ class KnightLabViewModel(application: Application) : AndroidViewModel(applicatio
     private val initialSettings = repository.loadSettings()
     private val initialInstalled = assetManager.getAllInstalledBundles()
     private val initialUpdateState = repository.loadEngineUpdateState()
+    private val initialStudyProgress = repository.loadStudyProgress()
 
     private val _uiState = MutableStateFlow(
         KnightLabUiState(
@@ -129,7 +137,8 @@ class KnightLabViewModel(application: Application) : AndroidViewModel(applicatio
             availableUpdates = computeAvailableUpdates(initialUpdateState),
             activeRunningEngineName = resolveInitialEngineLabel(initialSettings.engineTier, initialInstalled),
             isOnline = githubService.isNetworkOnline(application),
-            deviceProfile = githubService.detectDeviceProfile(application)
+            deviceProfile = githubService.detectDeviceProfile(application),
+            studyProgress = initialStudyProgress
         )
     )
     val uiState: StateFlow<KnightLabUiState> = _uiState.asStateFlow()
@@ -1220,5 +1229,146 @@ class KnightLabViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    // ---- Chess Study Hub, Lichess Explorer & Sparring vs Stockfish ----
+
+    private fun updateStudyProgress(transform: (StudyProgress) -> StudyProgress) {
+        _uiState.update { state ->
+            val next = transform(state.studyProgress)
+            repository.persistStudyProgress(next)
+            state.copy(studyProgress = next)
+        }
+    }
+
+    fun markOpeningStudied(openingId: String) {
+        updateStudyProgress { it.copy(studiedOpenings = it.studiedOpenings + openingId) }
+    }
+
+    fun markOpeningDrilled(openingId: String) {
+        updateStudyProgress {
+            it.copy(
+                studiedOpenings = it.studiedOpenings + openingId,
+                drilledOpenings = it.drilledOpenings + openingId
+            )
+        }
+    }
+
+    fun markStrategyCompleted(lessonId: String) {
+        updateStudyProgress { it.copy(completedStrategies = it.completedStrategies + lessonId) }
+    }
+
+    fun recordTacticSolved(puzzleId: String, cleanSolve: Boolean) {
+        updateStudyProgress { prev ->
+            val nextStreak = if (cleanSolve) prev.currentTacticStreak + 1 else prev.currentTacticStreak
+            prev.copy(
+                solvedPuzzles = prev.solvedPuzzles + puzzleId,
+                currentTacticStreak = nextStreak,
+                bestTacticStreak = maxOf(prev.bestTacticStreak, nextStreak)
+            )
+        }
+    }
+
+    fun recordTacticMistake() {
+        updateStudyProgress { it.copy(currentTacticStreak = 0) }
+    }
+
+    fun markEndgameCompleted(drillId: String) {
+        updateStudyProgress { it.copy(completedEndgames = it.completedEndgames + drillId) }
+    }
+
+    suspend fun computeSparringMove(fen: String, strength: SparringStrength): String? {
+        val hashMb = _uiState.value.settings.hashMb
+        if (isStockfishActiveAndReady()) {
+            try {
+                val sfMove = stockfishEngine.findSparringMove(fen, strength, hashMb)
+                if (sfMove != null) return sfMove
+            } catch (_: Exception) {
+                // Fall back seamlessly to built-in native engine
+            }
+        }
+        return nativeEngine.findSparringMove(fen, strength)
+    }
+
+    suspend fun computeHintMove(fen: String): String? {
+        val hashMb = _uiState.value.settings.hashMb
+        if (isStockfishActiveAndReady()) {
+            try {
+                val sfMove = stockfishEngine.findFastBestMove(fen, hashMb)
+                if (sfMove != null) return sfMove
+            } catch (_: Exception) {
+                // Fall back to native hint
+            }
+        }
+        return nativeEngine.findFastBestMove(fen)
+    }
+
+    suspend fun fetchOpeningExplorer(fen: String, masters: Boolean): Result<LichessExplorerResult> {
+        return try {
+            val res = explorerService.fetchExplorerStats(fen = fen, mastersDatabase = masters)
+            Result.success(res)
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    fun openPositionInAnalyzer(
+        title: String,
+        initialFen: String,
+        uciMoves: List<String> = emptyList(),
+        orientationWhite: Boolean = true
+    ) {
+        cancelFullReview()
+        stopAutoPlay()
+
+        var pos = try {
+            ChessPosition.fromFen(initialFen)
+        } catch (_: Exception) {
+            ChessPosition.startPosition()
+        }
+        val builtPlies = mutableListOf<HistoryPly>()
+        for (uci in uciMoves) {
+            val legal = pos.generateLegalMoves()
+            val move = pos.findMoveByUci(uci) ?: break
+            val san = pos.formatSan(move, legal)
+            val after = pos.applyMove(move)
+            builtPlies.add(
+                HistoryPly(
+                    san = san,
+                    uci = move.uci,
+                    from = move.fromAlgebraic,
+                    to = move.toAlgebraic,
+                    fen = after.toFen(),
+                    captured = move.captured?.symbol,
+                    isCastle = move.isCastleKing || move.isCastleQueen,
+                    isCheck = after.isInCheck(),
+                    isCheckmate = after.isCheckmate()
+                )
+            )
+            pos = after
+        }
+
+        _uiState.update {
+            it.copy(
+                initialFen = initialFen,
+                plies = builtPlies,
+                currentPly = builtPlies.size,
+                orientationWhite = orientationWhite,
+                activeSource = GameSource.ANALYSIS,
+                headers = ActiveGameHeaders(
+                    white = "Study",
+                    black = "Stockfish Lab",
+                    event = title,
+                    date = todayFormatted(),
+                    opening = title
+                ),
+                evalHistory = emptyList(),
+                reviewReport = null,
+                activeTab = AppTab.ANALYZE,
+                engineSnapshot = null
+            )
+        }
+        showToast("Opened \"$title\" in Analyzer")
+        scheduleLiveAnalysis()
     }
 }

@@ -13,7 +13,7 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 enum class ChessSoundType {
-    MOVE, CAPTURE, CHECK, CASTLE, GAME_END
+    MOVE, CAPTURE, CHECK, CASTLE, GAME_END, ILLEGAL
 }
 
 /**
@@ -42,6 +42,7 @@ object ChessSoundPlayer {
         ChessSoundType.CAPTURE -> sweepTone(290.0, 60.0, 0.095, 0.42, harmonics = true)
         ChessSoundType.CHECK -> twoTonePing(520.0, 660.0, 0.18, 0.28)
         ChessSoundType.GAME_END -> chordTriad(doubleArrayOf(392.0, 493.88, 587.33), 0.35, 0.22)
+        ChessSoundType.ILLEGAL -> sweepTone(145.0, 92.0, 0.11, 0.28)
     }
 
     private fun sweepTone(

@@ -1,6 +1,7 @@
 <resources>
     <string name="app_name">KnightLab</string>
     <string name="nav_analyze">Analyze</string>
+    <string name="nav_study">Study</string>
     <string name="nav_import">Import</string>
     <string name="nav_library">Library</string>
     <string name="nav_engine">Engine</string>

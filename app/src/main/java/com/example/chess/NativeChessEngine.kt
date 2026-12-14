@@ -2,6 +2,7 @@ package com.example.chess
 
 import com.example.model.EngineLine
 import com.example.model.EngineSnapshot
+import com.example.model.SparringStrength
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -482,6 +483,70 @@ class NativeChessEngine {
             storeInCache(fen, bestLines, isCloud = false)
         }
         bestLines
+    }
+
+    /**
+     * Picks a sparring move from the offline PeSTO engine calibrated to the requested strength.
+     */
+    suspend fun findSparringMove(fen: String, strength: SparringStrength): String? =
+        withContext(Dispatchers.Default) {
+            val pos = try {
+                ChessPosition.fromFen(fen)
+            } catch (_: Exception) {
+                return@withContext null
+            }
+            val legal = pos.generateLegalMoves()
+            if (legal.isEmpty()) return@withContext null
+            if (legal.size == 1) return@withContext legal.first().uci
+
+            stopFlag.set(false)
+            nodeCount = 0L
+            searchStartMs = System.currentTimeMillis()
+            val sideSign = if (pos.turn == PieceColor.WHITE) 1 else -1
+
+            val (searchDepth, multiPv, budgetMs) = when (strength) {
+                SparringStrength.BEGINNER -> Triple(1, 3, 200L)
+                SparringStrength.CLUB -> Triple(2, 3, 280L)
+                SparringStrength.INTERMEDIATE -> Triple(3, 2, 420L)
+                SparringStrength.EXPERT -> Triple(4, 1, 600L)
+                SparringStrength.MASTER -> Triple(4, 1, 800L)
+                SparringStrength.MAX -> Triple(5, 1, 1100L)
+            }
+            timeBudgetMs = budgetMs
+
+            var bestLines = emptyList<EngineLine>()
+            for (d in 1..searchDepth) {
+                currentCoroutineContext().ensureActive()
+                if (stopFlag.get()) break
+                if (d > 2 && System.currentTimeMillis() - searchStartMs > timeBudgetMs) break
+                val found = searchMultiPv(pos, fen, d, multiPv, sideSign)
+                if (found.isNotEmpty()) bestLines = found
+            }
+
+            val candidates = bestLines.mapNotNull { it.pvUci.firstOrNull() }
+            if (candidates.isEmpty()) return@withContext legal.first().uci
+
+            val roll = kotlin.random.Random.nextDouble()
+            when (strength) {
+                SparringStrength.BEGINNER -> when {
+                    roll < 0.42 -> candidates[0]
+                    roll < 0.78 -> candidates.getOrElse(1) { candidates[0] }
+                    else -> candidates.getOrElse(2) { legal.random().uci }
+                }
+                SparringStrength.CLUB -> when {
+                    roll < 0.68 -> candidates[0]
+                    roll < 0.90 -> candidates.getOrElse(1) { candidates[0] }
+                    else -> candidates.getOrElse(2) { candidates.last() }
+                }
+                SparringStrength.INTERMEDIATE -> if (roll < 0.85) candidates[0] else candidates.getOrElse(1) { candidates[0] }
+                else -> candidates[0]
+            }
+        }
+
+    suspend fun findFastBestMove(fen: String): String? {
+        getCachedSnapshot(fen)?.bestMoveUci?.let { return it }
+        val lines = evaluatePositionLines(fen = fen, reviewDepth = 14, multiPV = 1, useCloudBoost = false)
+        return lines.firstOrNull()?.pvUci?.firstOrNull()
     }
 
     private fun searchMultiPv(

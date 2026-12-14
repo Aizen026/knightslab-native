@@ -26,6 +26,7 @@ import com.squareup.moshi.JsonClass
 
 enum class AppTab(val label: String) {
     ANALYZE("Analyze"),
+    STUDY("Study"),
     IMPORT("Import"),
     LIBRARY("Library"),
     ENGINE("Engine")

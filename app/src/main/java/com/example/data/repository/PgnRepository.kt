@@ -12,6 +12,7 @@ import com.example.model.GameSource
 import com.example.model.PlyEvaluation
 import com.example.model.PowerMode
 import com.example.model.SavedPgnGame
+import com.example.model.StudyProgress
 import com.example.model.UpdateCadence
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.Types
@@ -205,6 +206,28 @@ class PgnRepository(
         } catch (_: Exception) {
             // ignore
         }
+    }
+
+    fun loadStudyProgress(): StudyProgress = StudyProgress(
+        studiedOpenings = prefs.getStringSet("study_studied_openings", emptySet())?.toSet() ?: emptySet(),
+        drilledOpenings = prefs.getStringSet("study_drilled_openings", emptySet())?.toSet() ?: emptySet(),
+        completedStrategies = prefs.getStringSet("study_completed_strategies", emptySet())?.toSet() ?: emptySet(),
+        solvedPuzzles = prefs.getStringSet("study_solved_puzzles", emptySet())?.toSet() ?: emptySet(),
+        currentTacticStreak = prefs.getInt("study_tactic_streak", 0),
+        bestTacticStreak = prefs.getInt("study_best_tactic_streak", 0),
+        completedEndgames = prefs.getStringSet("study_completed_endgames", emptySet())?.toSet() ?: emptySet()
+    )
+
+    fun persistStudyProgress(progress: StudyProgress) {
+        prefs.edit()
+            .putStringSet("study_studied_openings", progress.studiedOpenings)
+            .putStringSet("study_drilled_openings", progress.drilledOpenings)
+            .putStringSet("study_completed_strategies", progress.completedStrategies)
+            .putStringSet("study_solved_puzzles", progress.solvedPuzzles)
+            .putInt("study_tactic_streak", progress.currentTacticStreak)
+            .putInt("study_best_tactic_streak", progress.bestTacticStreak)
+            .putStringSet("study_completed_endgames", progress.completedEndgames)
+            .apply()
     }
 
     private fun SavedPgnGame.toEntity(): SavedPgnEntity = SavedPgnEntity(

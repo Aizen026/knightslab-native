@@ -43,10 +43,12 @@ import androidx.compose.material.icons.filled.Bookmarks
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.School
 import androidx.compose.material.icons.filled.SportsEsports
 import androidx.compose.material.icons.outlined.Bookmarks
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.SportsEsports
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,6 +94,7 @@ import com.example.ui.screens.AnalyzerScreen
 import com.example.ui.screens.EngineScreen
 import com.example.ui.screens.ImportScreen
 import com.example.ui.screens.LibraryScreen
+import com.example.ui.screens.StudyScreen
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.AmberWarningBg
 import com.example.ui.theme.EmeraldBright
@@ -133,6 +136,7 @@ private data class NavSpec(
 
 private val NAV_ITEMS = listOf(
     NavSpec(AppTab.ANALYZE, R.string.nav_analyze, Icons.Filled.SportsEsports, Icons.Outlined.SportsEsports),
+    NavSpec(AppTab.STUDY, R.string.nav_study, Icons.Filled.School, Icons.Outlined.School),
     NavSpec(AppTab.IMPORT, R.string.nav_import, Icons.Filled.CloudDownload, Icons.Outlined.CloudDownload),
     NavSpec(AppTab.LIBRARY, R.string.nav_library, Icons.Filled.Bookmarks, Icons.Outlined.Bookmarks),
     NavSpec(AppTab.ENGINE, R.string.nav_engine, Icons.Filled.Memory, Icons.Outlined.Memory)
@@ -347,6 +351,20 @@ fun KnightLabApp(viewModel: KnightLabViewModel) {
                                     onTryBestMoveFromPrevious = viewModel::tryBestMoveFromPrevious,
                                     onSaveToLibrary = viewModel::saveCurrentToLibrary,
                                     onExportPgn = ::triggerExportPgn
+                                )
+
+                                AppTab.STUDY -> StudyScreen(
+                                    state = state,
+                                    onMarkOpeningStudied = viewModel::markOpeningStudied,
+                                    onMarkOpeningDrilled = viewModel::markOpeningDrilled,
+                                    onMarkStrategyCompleted = viewModel::markStrategyCompleted,
+                                    onRecordTacticSolved = viewModel::recordTacticSolved,
+                                    onRecordTacticMistake = viewModel::recordTacticMistake,
+                                    onMarkEndgameCompleted = viewModel::markEndgameCompleted,
+                                    onFetchExplorer = viewModel::fetchOpeningExplorer,
+                                    onComputeSparringMove = viewModel::computeSparringMove,
+                                    onComputeHintMove = viewModel::computeHintMove,
+                                    onOpenInAnalyzer = viewModel::openPositionInAnalyzer
                                 )
 
                                 AppTab.IMPORT -> ImportScreen(
